@@ -162,7 +162,7 @@ class Mirror:
         return items
 
     @decorators.require_registry
-    def migrate_configs(self, dry_run=False, serial=False):
+    def migrate_configs(self, dry_run=False, serial=False, state_file=None):
         """
         Replace the zero-byte config of published manifests with the empty descriptor.
 
@@ -171,7 +171,8 @@ class Mirror:
         repositories of a complete mirror. The registry is not listed, so a package
         that upstream no longer has in its repodata is only reached by naming it.
         Manifests without the zero-byte config are skipped, so runs can be repeated
-        and sliced with --subdir and --package.
+        and sliced with --subdir and --package. Repositories listed in state_file
+        are skipped without a request, and each one migrated is appended to it.
         """
         self.errors.clear()
         util.print_item("Registry: ", self.registry)
@@ -179,6 +180,11 @@ class Mirror:
         literal = {name for name in self.packages if not set("*?[") & set(name)}
         # Exact names are the repositories; only patterns and "all" need the repodata.
         need_repodata = not self.packages or literal != set(self.packages)
+        done = set()
+        if state_file and os.path.exists(state_file):
+            with open(state_file) as state:
+                done = set(state.read().split())
+        skipped = 0
 
         @decorators.retry(attempts=3, giveup=decorators.is_permanent)
         def repodata_names(repo):
@@ -207,11 +213,20 @@ class Mirror:
                         repo.shards_repository(self.registry),
                     ]
                 for uri in uris:
+                    if uri in done:
+                        skipped += 1
+                        continue
                     runner.add_task(
                         tasks.ConfigRewriteTask(
-                            uri, self.client, wait_time=self.timeout, dry_run=dry_run
+                            uri,
+                            self.client,
+                            wait_time=self.timeout,
+                            dry_run=dry_run,
+                            state_file=state_file,
                         )
                     )
+        if skipped:
+            util.print_item("Skipping, already migrated:", f"{skipped} repositories")
         return runner.run_serial() if serial else runner.run()
 
     def iter_subdirs(self):
