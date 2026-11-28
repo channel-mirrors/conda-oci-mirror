@@ -207,7 +207,13 @@ def push_cache(
 @main.command()
 # The migration reads the registry and upstream repodata, never the cache.
 @add_options([option for option in options if option is not cache_dir_option])
+@click.option(
+    "--state-file",
+    type=click.Path(dir_okay=False),
+    help="File of migrated repositories: they are skipped, and new ones are appended",
+)
 def migrate_configs(
+    state_file,
     channel,
     subdir,
     registry,
@@ -237,7 +243,7 @@ def migrate_configs(
         workers=workers,
         timeout=timeout,
     )
-    results = m.migrate_configs(dry_run)
+    results = m.migrate_configs(dry_run, state_file=state_file)
     rewritten = sum(result["rewritten"] for result in results)
     tags = sum(result["tags"] for result in results)
     verb = "Would rewrite" if dry_run else "Rewrote"

@@ -149,11 +149,12 @@ class ConfigRewriteTask(TaskBase):
 
     max_consecutive_failures = 5
 
-    def __init__(self, uri, client, wait_time=0.5, dry_run=False):
+    def __init__(self, uri, client, wait_time=0.5, dry_run=False, state_file=None):
         self.uri = uri
         self.client = client
         self.wait_time = wait_time
         self.dry_run = dry_run
+        self.state_file = state_file
 
     @decorators.retry(attempts=3, giveup=decorators.is_permanent)
     def get_tags(self):
@@ -198,6 +199,13 @@ class ConfigRewriteTask(TaskBase):
                     break
         for error in result["errors"]:
             logger.error(f"{self.uri}: {error}")
+        # Every tag now has the descriptor, and the mirror only pushes new ones, so
+        # later runs can skip the repository. Recorded as each task ends, so a run
+        # that is stopped keeps what it finished; one line is one appending write.
+        migrated = not result["errors"] and not (self.dry_run and result["rewritten"])
+        if self.state_file and migrated:
+            with open(self.state_file, "a") as state:
+                state.write(self.uri + "\n")
         verb = "would rewrite" if self.dry_run else "rewrote"
         logger.info(
             f"{self.uri}: {verb} {result['rewritten']} of {result['tags']} manifests"

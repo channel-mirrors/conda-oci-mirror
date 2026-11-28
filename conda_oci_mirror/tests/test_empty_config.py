@@ -132,7 +132,7 @@ def test_only_the_zero_byte_config_is_rewritten(token_registry, token_client, ma
 
 
 def test_a_failing_repository_keeps_the_other_results(
-    token_registry, token_client, monkeypatch
+    token_registry, token_client, monkeypatch, tmp_path
 ):
     client, repo = token_client
     monkeypatch.setattr("conda_oci_mirror.decorators.time.sleep", lambda seconds: None)
@@ -144,12 +144,17 @@ def test_a_failing_repository_keeps_the_other_results(
         return ["old", "missing"]
 
     monkeypatch.setattr(client, "get_tags", tags)
+    state = tmp_path / "migrated"
+    # A dry run that still finds work does not mark the repository migrated.
+    ConfigRewriteTask(repo, client, wait_time=0, dry_run=True, state_file=state).run()
+    assert not state.exists()
     results = [
-        ConfigRewriteTask(uri, client, wait_time=0).run()
+        ConfigRewriteTask(uri, client, wait_time=0, state_file=state).run()
         for uri in (f"{repo}/broken", repo)
     ]
     assert results[0]["errors"] == ["ConnectionError: registry went away"]
     assert results[1] == {"uri": repo, "tags": 2, "rewritten": 1, "errors": []}
+    assert state.read_text() == f"{repo}\n"
 
 
 def test_permanent_errors_are_not_retried(token_registry, token_client, monkeypatch):
@@ -172,7 +177,7 @@ def test_permanent_errors_are_not_retried(token_registry, token_client, monkeypa
     assert sleeps == []
 
 
-def test_exact_package_names_need_no_repodata(mirror_instance, monkeypatch):
+def test_exact_package_names_need_no_repodata(mirror_instance, monkeypatch, tmp_path):
     m = mirror_instance
     m.packages = ["redo", "gone-upstream"]
     monkeypatch.setattr(
@@ -184,6 +189,12 @@ def test_exact_package_names_need_no_repodata(mirror_instance, monkeypatch):
         "gone-upstream",
         "redo",
     ]
+
+    # A repository recorded as migrated is skipped without a request.
+    state = tmp_path / "migrated"
+    state.write_text(results[1]["uri"] + "\n")
+    results = m.migrate_configs(dry_run=True, serial=True, state_file=str(state))
+    assert [result["uri"].rsplit("/", 1)[1] for result in results] == ["gone-upstream"]
 
 
 def test_a_failing_tag_does_not_block_the_tags_after_it(
