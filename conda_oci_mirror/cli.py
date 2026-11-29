@@ -220,7 +220,8 @@ def migrate_configs(
     Rewrite published manifests to the OCI empty config descriptor.
 
     Manifests pushed before this descriptor was adopted carry a zero-byte config,
-    which registries such as Amazon ECR cannot store.
+    which registries such as Amazon ECR cannot store, or an earlier `{}` config with
+    another media type and no artifactType.
     """
     setup_logger(
         quiet=quiet,

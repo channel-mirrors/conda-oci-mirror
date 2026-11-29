@@ -140,7 +140,7 @@ def describe(error):
 
 class ConfigRewriteTask(TaskBase):
     """
-    Replace the zero-byte config of every manifest in one repository.
+    Bring every manifest of one repository to the empty descriptor push() writes.
 
     Other manifests are left alone, so a run can be repeated or resumed. Failures
     are returned in the result: a tag cannot block the tags after it, and a

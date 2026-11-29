@@ -261,19 +261,22 @@ $ conda-oci push-cache --registry ghcr.io/researchapps --dry-run --package zlib 
 
 ### Migrate configs
 
-`migrate-configs` replaces the zero-byte config of published manifests with the empty config descriptor. It lists
+`migrate-configs` gives published manifests with an empty config the empty config descriptor and `artifactType` that
+the mirror writes now. That covers oras-py's zero-byte config and an earlier `{}` config with the media type
+`application/vnd.unknown.config.v1+json` and no `artifactType`. It lists
 the tags of each package in the channel's repodata, yanked packages included, plus `repodata.json` and its shards
 for a complete mirror. The registry itself is not listed, so a package that is no longer in the upstream repodata is
 only reached by naming it exactly with `--package`. When every `--package` is an exact name, no repodata is
 downloaded. The command does not use the cache directory.
 
-Each tag costs one manifest GET. A tag with the zero-byte config costs a second GET and a PUT, and each repository
+Each tag costs one manifest GET. A tag that needs a rewrite costs a second GET and a PUT, and each repository
 that needs a rewrite gets the two-byte config blob once; no layer is moved. Only the rewrites are paced by
 `--upload-delay`. On a registry with token authentication, each repository adds its tag listing and a token request for
-reading and another for writing, so a one-tag package repository takes ~twelve requests. Manifests with any other
-config are left alone, so a run can be repeated, resumed, or sliced with `--subdir` and `--package`. A tag or
+reading and another for writing, so a one-tag package repository takes ~twelve requests. Manifests that are already
+current, or that have a real config, are left alone, so a run can be repeated, resumed, or sliced with `--subdir` and `--package`. A tag or
 repository that fails is reported at the end and the command exits non-zero; the other tags and repositories are
-still migrated. A repository is abandoned after five failed tags in a row.
+still migrated. A repository is abandoned after five failed tags in a row. With `--state-file`, each repository whose
+tags are all current is appended to the file, and later runs skip it without a request.
 
 Rewrites are paced one at a time across all workers, whatever `--workers` is, so a run takes at least the number of
 rewrites times `--upload-delay`. At the default of 500 ms, a million rewrites take about six days, and a mirror the
