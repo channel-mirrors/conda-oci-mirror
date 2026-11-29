@@ -167,7 +167,9 @@ class Mirror:
         return items
 
     @decorators.require_registry
-    def migrate_configs(self, dry_run=False, serial=False, state_file=None):
+    def migrate_configs(
+        self, dry_run=False, serial=False, state_file=None, read_delay=0
+    ):
         """
         Give published manifests with an empty config the descriptor push() writes.
 
@@ -178,6 +180,8 @@ class Mirror:
         Manifests that are already current are skipped, so runs can be repeated
         and sliced with --subdir and --package. Repositories listed in state_file
         are skipped without a request, and each one migrated is appended to it.
+        Manifest reads and tag listings are paced by read_delay (seconds), the
+        rewrites by the mirror's upload delay.
         """
         self.errors.clear()
         util.print_item("Registry: ", self.registry)
@@ -228,6 +232,7 @@ class Mirror:
                             wait_time=self.timeout,
                             dry_run=dry_run,
                             state_file=state_file,
+                            read_wait_time=read_delay,
                         )
                     )
         if skipped:

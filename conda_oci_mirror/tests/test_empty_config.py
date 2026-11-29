@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import os
+import time
 from unittest.mock import Mock
 
 import oras.defaults
@@ -290,3 +291,16 @@ def test_migrate_configs_rewrites_every_repository(mirror_instance):
     assert not any(result["errors"] for result in results + again)
     # The repodata was only read to name the repositories.
     assert os.stat(cached).st_mtime_ns == written
+
+
+def test_reads_are_paced_even_when_nothing_needs_a_rewrite():
+    # Every tag is already current, so no write paces the run: the reads must.
+    client = Mock(
+        get_tags=Mock(return_value=[f"{n}.0-0" for n in range(6)]),
+        get_legacy_config_manifest=Mock(return_value=None),
+    )
+    task = ConfigRewriteTask("r/pkg", client, wait_time=0, read_wait_time=0.1)
+    start = time.monotonic()
+    assert task.run() == {"uri": "r/pkg", "tags": 6, "rewritten": 0, "errors": []}
+    # The tag listing and six manifest reads, 0.1 s apart.
+    assert time.monotonic() - start >= 0.6

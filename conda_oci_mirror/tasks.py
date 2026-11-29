@@ -12,6 +12,8 @@ from conda_oci_mirror.package import package_reference, skip_invalid_tag
 package_counter = mp.Value("i", 0)
 counter_start = mp.Value("d", time.time())
 last_upload_time = mp.Value("d", time.time())
+# Registry reads of migrate-configs, paced separately from the uploads.
+last_read_time = mp.Value("d", time.time())
 
 
 class TaskBase:
@@ -19,18 +21,21 @@ class TaskBase:
     Shared task base for all tasks
     """
 
-    def wait(self, wait_time=0.7):
+    def wait(self, wait_time=0.7, clock=last_upload_time):
         """
-        Wait the appropriate timeout for the last upload time.
+        Wait the appropriate timeout for the last upload time, or for the last
+        event of another shared clock.
         """
-        with last_upload_time.get_lock():
-            lt = last_upload_time.value
+        with clock.get_lock():
+            lt = clock.value
             now = time.time()
             # Slighly slower than the original 0.5 rate limit
             if now - lt < wait_time:
                 # print(f"Rate limit sleep for {(lt + wait_time) - now}")
                 time.sleep((lt + wait_time) - now)
-            last_upload_time.value = now
+            # The time after the sleep: the time before it would let the next
+            # caller through early, up to twice the intended rate.
+            clock.value = time.time()
 
 
 class RepoUploadTask(TaskBase):
@@ -149,15 +154,25 @@ class ConfigRewriteTask(TaskBase):
 
     max_consecutive_failures = 5
 
-    def __init__(self, uri, client, wait_time=0.5, dry_run=False, state_file=None):
+    def __init__(
+        self,
+        uri,
+        client,
+        wait_time=0.5,
+        dry_run=False,
+        state_file=None,
+        read_wait_time=0,
+    ):
         self.uri = uri
         self.client = client
         self.wait_time = wait_time
+        self.read_wait_time = read_wait_time
         self.dry_run = dry_run
         self.state_file = state_file
 
     @decorators.retry(attempts=3, giveup=decorators.is_permanent)
     def get_tags(self):
+        self.wait(self.read_wait_time, clock=last_read_time)
         try:
             return self.client.get_tags(self.uri, N=100_000_000)
         except requests.HTTPError as exc:
@@ -168,7 +183,9 @@ class ConfigRewriteTask(TaskBase):
     @decorators.retry(attempts=3, giveup=decorators.is_permanent)
     def rewrite(self, tag):
         uri = f"{self.uri}:{tag}"
-        # Only writes are rate limited; most tags of a resumed run need none.
+        # Reads and writes are paced separately: a tag that is already current
+        # costs one read and no write, so without their own pace reads would burst.
+        self.wait(self.read_wait_time, clock=last_read_time)
         if self.client.get_legacy_config_manifest(uri) is None:
             return False
         if self.dry_run:
