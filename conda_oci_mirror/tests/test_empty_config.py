@@ -50,16 +50,26 @@ LEGACY_CONFIG = {
 }
 
 
-def make_legacy(client, uri):
-    """Rewrite a tag's manifest the way the mirror used to, with the zero-byte config."""
+# An earlier mirror wrote `{}` under oras-py's media type, without a manifest mediaType.
+BRACES_CONFIG = {
+    "mediaType": oras.defaults.unknown_config_media_type,
+    "size": 2,
+    "digest": EMPTY_CONFIG["digest"],
+}
+
+
+def make_legacy(client, uri, config=LEGACY_CONFIG, drop=("artifactType",)):
+    """Rewrite a tag's manifest the way the mirror used to, by default with the zero-byte config."""
     manifest = client.get_manifest(uri)
-    del manifest["artifactType"]
+    for key in drop:
+        del manifest[key]
     container = client.get_container(uri)
-    client._upload_blob_data(container, b"", LEGACY_CONFIG["digest"])
+    content = b"" if config["size"] == 0 else b"{}"
+    client._upload_blob_data(container, content, config["digest"])
     client._check_200_response(
-        client.upload_manifest({**manifest, "config": LEGACY_CONFIG}, container)
+        client.upload_manifest({**manifest, "config": config}, container)
     )
-    assert client.get_manifest(uri)["config"] == LEGACY_CONFIG
+    assert client.get_manifest(uri)["config"] == config
     return manifest
 
 
@@ -74,15 +84,25 @@ def test_push_uses_the_empty_descriptor(pushed, tmp_path):
         assert config.read() == b"{}"
 
 
-def test_rewrite_config_replaces_the_legacy_config(pushed):
+@pytest.mark.parametrize(
+    ("config", "drop"),
+    [
+        (LEGACY_CONFIG, ("artifactType",)),
+        (BRACES_CONFIG, ("artifactType", "mediaType")),
+        # The right config alone is not enough: push() also writes the artifactType.
+        (EMPTY_CONFIG, ("artifactType",)),
+    ],
+)
+def test_rewrite_config_replaces_the_legacy_config(pushed, config, drop):
     client, uri = pushed
-    legacy = make_legacy(client, uri)
+    legacy = make_legacy(client, uri, config, drop)
 
     assert client.get_legacy_config_manifest(uri)["layers"] == legacy["layers"]
     assert client.rewrite_config(uri) is True
     manifest = client.get_manifest(uri)
     assert manifest["config"] == EMPTY_CONFIG
     assert manifest["artifactType"] == ARTIFACT_TYPE
+    assert manifest["mediaType"] == "application/vnd.oci.image.manifest.v1+json"
     assert manifest["layers"] == legacy["layers"]
 
     assert client.get_legacy_config_manifest(uri) is None

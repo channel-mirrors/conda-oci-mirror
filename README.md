@@ -264,15 +264,20 @@ $ conda-oci push-cache --registry ghcr.io/researchapps --dry-run --package zlib 
 
 ### Migrate configs
 
-`migrate-configs` rewrites published manifests that have the zero-byte config to use the empty descriptor. No layers
-are moved, and manifests that are already migrated are skipped, so a run can be repeated, resumed, or split with
+`migrate-configs` brings published manifests with an empty config to what the mirror writes now: the empty
+descriptor and its `artifactType`. That covers oras-py's zero-byte config and an earlier `{}` config with the media type
+`application/vnd.unknown.config.v1+json` and no `artifactType`; manifests with a real config are left alone. No layers
+are moved, and manifests that are already current are skipped, so a run can be repeated, resumed, or split with
 `--subdir` and `--package`. It covers the packages in the channel's repodata (yanked included) plus `repodata.json`
 and its shards; packages no longer in the repodata are only reached by naming them with `--package`. Failed tags are
 reported at the end and the command exits non-zero.
 
-Rewrites are paced one at a time by `--upload-delay`, whatever `--workers` is. At the default 500 ms a million
-rewrites take about six days; lower it (for example `--upload-delay 100`) and raise it again if the registry returns
-429.
+With `--state-file`, each repository whose tags are all current is appended to the file, and later runs skip it
+without a request.
+
+Rewrites are paced one at a time by `--upload-delay`, and manifest reads and tag listings by `--read-delay` (25 ms by
+default), each across all workers, so `--workers` cannot make either burst. At the default 500 ms a million rewrites
+take about six days; lower it (for example `--upload-delay 100`) and raise it again if the registry returns 429.
 
 Before migrating:
 

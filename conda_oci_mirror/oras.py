@@ -446,10 +446,13 @@ class Registry(oras.provider.Registry):
     @ensure_container
     def get_legacy_config_manifest(self, container):
         """
-        The tag's manifest if its config is oras-py's zero-byte blob, else None.
+        The tag's manifest if it differs from what push() writes now, else None.
 
-        None covers a missing tag, a manifest that already has the empty descriptor,
-        and anything the mirror did not write: a real config or an image index.
+        That is a manifest whose config is empty, oras-py's zero-byte blob or an
+        earlier `{}` config with another media type, but is not exactly the empty
+        descriptor with its artifactType. None covers a missing tag, a manifest that
+        is already current, and anything the mirror did not write: a real config or
+        an image index.
         """
         response = self.do_request(
             f"{self.prefix}://{container.manifest_url()}",
@@ -461,12 +464,19 @@ class Registry(oras.provider.Registry):
         self._check_200_response(response)
         manifest = response.json()
         config = manifest.get("config") or {}
-        return manifest if config.get("digest") == oraslib.defaults.blank_hash else None
+        empty = config.get("digest") in (
+            oraslib.defaults.blank_hash,
+            EMPTY_CONFIG["digest"],
+        )
+        current = (
+            config == EMPTY_CONFIG and manifest.get("artifactType") == ARTIFACT_TYPE
+        )
+        return manifest if empty and not current else None
 
     @ensure_container
     def rewrite_config(self, container):
         """
-        Replace a manifest's zero-byte config with the empty descriptor, keeping its layers.
+        Give a manifest the empty descriptor and artifactType push() writes, keeping its layers.
 
         Returns whether the manifest was rewritten. The registry API has no conditional
         PUT, so the manifest is fetched immediately before it is written back; a push to
@@ -476,6 +486,7 @@ class Registry(oras.provider.Registry):
         manifest = self.get_legacy_config_manifest(container)
         if manifest is None:
             return False
+        # Some early manifests have no mediaType; push() always writes one.
         media_type = (
             manifest.get("mediaType") or oraslib.defaults.default_manifest_media_type
         )
@@ -483,7 +494,12 @@ class Registry(oras.provider.Registry):
             f"{self.prefix}://{container.manifest_url()}",
             "PUT",
             headers={"Content-Type": media_type},
-            json={"artifactType": ARTIFACT_TYPE, **manifest, "config": EMPTY_CONFIG},
+            json={
+                **manifest,
+                "mediaType": media_type,
+                "config": EMPTY_CONFIG,
+                "artifactType": ARTIFACT_TYPE,
+            },
         )
         self._check_200_response(response)
         return True
