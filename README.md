@@ -270,8 +270,9 @@ only reached by naming it exactly with `--package`. When every `--package` is an
 downloaded. The command does not use the cache directory.
 
 Each tag costs one manifest GET. A tag that needs a rewrite costs a second GET and a PUT, and each repository
-that needs a rewrite gets the two-byte config blob once; no layer is moved. Only the rewrites are paced by
-`--upload-delay`. On a registry with token authentication, each repository adds its tag listing and a token request for
+that needs a rewrite gets the two-byte config blob once; no layer is moved. The rewrites are paced by
+`--upload-delay` and the manifest reads and tag listings by `--read-delay` (25 ms by default), each across all
+workers, so `--workers` cannot make either burst. On a registry with token authentication, each repository adds its tag listing and a token request for
 reading and another for writing, so a one-tag package repository takes ~twelve requests. Manifests that are already
 current, or that have a real config, are left alone, so a run can be repeated, resumed, or sliced with `--subdir` and `--package`. A tag or
 repository that fails is reported at the end and the command exits non-zero; the other tags and repositories are

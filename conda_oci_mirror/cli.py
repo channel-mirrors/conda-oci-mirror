@@ -204,7 +204,14 @@ def push_cache(
     type=click.Path(dir_okay=False),
     help="File of migrated repositories: they are skipped, and new ones are appended",
 )
+@click.option(
+    "--read-delay",
+    default=25,
+    type=click.IntRange(min=0),
+    help="Milliseconds between manifest reads, across all workers",
+)
 def migrate_configs(
+    read_delay,
     state_file,
     channel,
     subdir,
@@ -236,7 +243,9 @@ def migrate_configs(
         workers=workers,
         timeout=timeout,
     )
-    results = m.migrate_configs(dry_run, state_file=state_file)
+    results = m.migrate_configs(
+        dry_run, state_file=state_file, read_delay=read_delay / 1000.0
+    )
     rewritten = sum(result["rewritten"] for result in results)
     tags = sum(result["tags"] for result in results)
     verb = "Would rewrite" if dry_run else "Rewrote"
