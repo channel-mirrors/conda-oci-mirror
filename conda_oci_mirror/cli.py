@@ -85,6 +85,12 @@ def add_options(options):
     is_flag=True,
     help="Push every repodata shard again, not only new ones (e.g. after a media type change)",
 )
+@click.option(
+    "--full-scan",
+    is_flag=True,
+    help="List the tags of every package, not only those whose repodata shard "
+    "changed since the published index",
+)
 def mirror(
     channel,
     subdir,
@@ -98,6 +104,7 @@ def mirror(
     timeout,
     shard_workers,
     repush_shards,
+    full_scan,
 ):
     setup_logger(
         quiet=quiet,
@@ -113,6 +120,7 @@ def mirror(
         timeout=timeout,
         shard_workers=shard_workers,
         repush_shards=repush_shards,
+        full_scan=full_scan,
     )
     m.update(dry_run)
     warn_skipped(m)

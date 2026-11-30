@@ -156,11 +156,16 @@ def read_shard_index(content):
     return msgpack.unpackb(zstd.ZstdDecompressor().decompress(content), raw=False)
 
 
-def shard_digests(index):
+def shard_map(index):
+    """Package name to its shard's hex digest."""
     return {
-        digest if isinstance(digest, str) else bytes(digest).hex()
-        for digest in index["shards"].values()
+        name: digest if isinstance(digest, str) else bytes(digest).hex()
+        for name, digest in index["shards"].items()
     }
+
+
+def shard_digests(index):
+    return set(shard_map(index).values())
 
 
 class PackageRepo:
@@ -376,6 +381,11 @@ class PackageRepo:
         Shards are pushed before the index that references them, so these are
         known to exist and never need to be listed or pushed again.
         """
+        index = self.get_published_shard_index(registry, client)
+        return shard_digests(index) if index else set()
+
+    def get_published_shard_index(self, registry, client):
+        """The shard index of the published repodata.json:latest, or None."""
         uri = f"{registry}/{self.channel}/{self.subdir}/repodata.json:latest"
         manifest = client.get_optional_manifest(uri) or {}
         for layer in manifest.get("layers", []):
@@ -389,8 +399,31 @@ class PackageRepo:
                     uri, layer["digest"], os.path.join(tmp, "index")
                 )
                 with open(path, "rb") as index_file:
-                    return shard_digests(read_shard_index(index_file.read()))
-        return set()
+                    return read_shard_index(index_file.read())
+        return None
+
+    def changed_package_names(self, registry, client):
+        """
+        Names whose upstream shard differs from the published index, or None.
+
+        The index is published only after every package upload of a run has
+        succeeded, so a name with an unchanged shard has nothing new to mirror.
+        None means there is nothing to compare against: no shards upstream, no
+        published index, or one that cannot be read. Callers then scan everything.
+        """
+        if not self.mirror_shards or not os.path.exists(self.shard_index):
+            return None
+        try:
+            published = self.get_published_shard_index(registry, client)
+        except Exception as exc:  # noqa: BLE001 - a full scan still works
+            logger.warning(f"Cannot read the published shard index: {exc}")
+            return None
+        if not published:
+            return None
+        with open(self.shard_index, "rb") as index_file:
+            current = shard_map(read_shard_index(index_file.read()))
+        before = shard_map(published)
+        return {name for name, digest in current.items() if before.get(name) != digest}
 
     def download_shard(self, digest):
         shard_path = os.path.join(self.shards_dir, f"{digest}.msgpack.zst")
@@ -557,9 +590,15 @@ class PackageRepo:
             return RepoData(self.patches)
         return RepoData(self.repodata)
 
-    def find_packages(self, names=None, skips=None, registry=None, include_yanked=True):
+    def find_packages(
+        self, names=None, skips=None, registry=None, include_yanked=True, full_scan=True
+    ):
         """
-        Given loaded repository data, find packages of interest
+        Given loaded repository data, find packages of interest.
+
+        With full_scan=False, only packages whose repodata shard changed since the
+        published index have their tags listed; without an index to compare
+        against, every package is scanned as with full_scan=True.
         """
         registry = registry or self.registry
         skips = skips or []
@@ -568,11 +607,25 @@ class PackageRepo:
         self.new_archives.clear()
         self.errors.clear()
         repodata = self.load_repodata(include_yanked)
+        changed = None
+        if not full_scan:
+            client = (
+                self.client if registry == self.registry else get_oras_client(registry)
+            )
+            changed = self.changed_package_names(registry, client)
+            if changed is None:
+                logger.info(f"{self.name}: no published shard index, scanning all")
+            else:
+                logger.info(f"{self.name}: {len(changed)} packages changed shards")
 
         # Most builds have one format; inspect layers when both formats are listed.
         for pkg, info in repodata.packages:
             # Case 1: we are given packages to filter to
             if not matches_package(info["name"], names):
+                continue
+
+            # Unchanged since the last publish: nothing new to mirror.
+            if changed is not None and info["name"] not in changed:
                 continue
 
             # Case 2: skip it entirely!

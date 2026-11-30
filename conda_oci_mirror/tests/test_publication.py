@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
+import msgpack
 import pytest
 import requests
 import zstandard
@@ -278,3 +279,41 @@ def test_dropped_connection_retries_only_the_failed_metadata_push(
     dated, latest = (item["uri"] for item in pushed)
     assert latest.endswith("repodata.json:latest")
     assert attempts == [dated, dated, latest]
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_incremental_scan_lists_only_changed_shards(tmp_path, monkeypatch, published):
+    repo = PackageRepo("test", "noarch", tmp_path, "example.com/test")
+    data = RepoData()
+    for name in ("same", "changed", "added"):
+        data.data["packages"][f"{name}-1.0-0.tar.bz2"] = {"name": name}
+    monkeypatch.setattr(repo, "load_repodata", lambda *args: data)
+
+    def index(shards):
+        packed = msgpack.packb({"info": {}, "shards": shards}, use_bin_type=True)
+        return zstandard.ZstdCompressor().compress(packed)
+
+    upstream = {"same": b"\x01", "changed": b"\x03", "added": b"\x04"}
+    Path(repo.shard_index).write_bytes(index(upstream))
+    before = {"same": b"\x01", "changed": b"\x02", "gone": b"\x05"}
+    monkeypatch.setattr(
+        repo,
+        "get_published_shard_index",
+        lambda *args: (
+            msgpack.unpackb(zstandard.ZstdDecompressor().decompress(index(before)))
+            if published
+            else None
+        ),
+    )
+    listed = Mock(return_value=[])
+    monkeypatch.setattr(Registry, "get_tags", listed)
+
+    found = [name for name, _ in repo.find_packages(full_scan=False)]
+    expected = ["changed", "added"] if published else ["same", "changed", "added"]
+    assert found == [f"{name}-1.0-0.tar.bz2" for name in expected]
+    assert listed.call_count == len(expected)
+
+    # Full mirror mode still lists every package.
+    listed.reset_mock()
+    assert len(list(repo.find_packages())) == 3
+    assert listed.call_count == 3
