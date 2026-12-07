@@ -47,6 +47,11 @@ A tag holds the `.conda` archive, the `.tar.bz2` archive, or both, depending on 
 publishes. Archive layers carry an `org.conda.md5` annotation. The `info` layers let clients read
 package metadata without downloading the archive.
 
+Manifests use the OCI
+[empty descriptor](https://github.com/opencontainers/image-spec/blob/main/manifest.md#guidance-for-an-empty-descriptor)
+as their config, with `artifactType` `application/vnd.unknown.artifact.v1`. Older manifests have oras-py's zero-byte
+config, which registries such as Amazon ECR cannot store; [`migrate-configs`](#migrate-configs) rewrites them.
+
 Repodata and shards are stored as described in [OCI channel layout](#oci-channel-layout).
 
 ### mirrormirror
@@ -255,6 +260,37 @@ This command will require authentication, and you are also encouraged to use
 
 ```bash
 $ conda-oci push-cache --registry ghcr.io/researchapps --dry-run --package zlib --subdir linux-64
+```
+
+### Migrate configs
+
+`migrate-configs` brings published manifests with an empty config to what the mirror writes now: the empty
+descriptor and its `artifactType`. That covers oras-py's zero-byte config and an earlier `{}` config with the media type
+`application/vnd.unknown.config.v1+json` and no `artifactType`; manifests with a real config are left alone. No layers
+are moved, and manifests that are already current are skipped, so a run can be repeated, resumed, or split with
+`--subdir` and `--package`. It covers the packages in the channel's repodata (yanked included) plus `repodata.json`
+and its shards; packages no longer in the repodata are only reached by naming them with `--package`. Failed tags are
+reported at the end and the command exits non-zero.
+
+With `--state-file`, each repository whose tags are all current is appended to the file, and later runs skip it
+without a request.
+
+Rewrites are paced one at a time by `--upload-delay`, and manifest reads and tag listings by `--read-delay` (25 ms by
+default), each across all workers, so `--workers` cannot make either burst. At the default 500 ms a million rewrites
+take about six days; lower it (for example `--upload-delay 100`) and raise it again if the registry returns 429.
+
+Before migrating:
+
+- Upgrade every publisher first. Older versions reject the `artifactType` of a migrated manifest and fail on the
+  first one they read.
+- Don't run it while the mirror is publishing to the same subdir, or a manifest pushed mid-rewrite can be overwritten.
+
+Manifest digests change, but clients address packages by tag and verify archives against repodata, so they are
+unaffected.
+
+```bash
+$ conda-oci migrate-configs --registry ghcr.io/myorg --subdir noarch --dry-run
+$ conda-oci migrate-configs --registry ghcr.io/myorg --subdir noarch --package 'z*'
 ```
 
 ### Python API

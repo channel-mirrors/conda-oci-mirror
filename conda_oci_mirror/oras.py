@@ -203,10 +203,12 @@ class Registry(oras.provider.Registry):
 
         oras-py keeps a single bearer token per client and resends it when the registry
         answers 401, so a client that moves on to a repository the token is not scoped
-        for fails. Tokens are kept per repository, and a 401 always requests a new one
-        with the credentials, never with a stale token.
+        for fails. Tokens are kept per repository, for reads and writes separately, and a
+        401 always requests a new one with the credentials, never with a stale token.
         """
-        repository = repository_of(url)
+        # Reads and writes keep separate tokens: a token obtained on a GET may be
+        # pull-only, and a registry can answer a write with it by 403, not 401.
+        repository = (repository_of(url), method in ("GET", "HEAD"))
         headers = {
             key: value
             for key, value in (headers or {}).items()
@@ -440,6 +442,67 @@ class Registry(oras.provider.Registry):
         )
         self._check_200_response(response)
         return response
+
+    @ensure_container
+    def get_legacy_config_manifest(self, container):
+        """
+        The tag's manifest if it differs from what push() writes now, else None.
+
+        That is a manifest whose config is empty, oras-py's zero-byte blob or an
+        earlier `{}` config with another media type, but is not exactly the empty
+        descriptor with its artifactType. None covers a missing tag, a manifest that
+        is already current, and anything the mirror did not write: a real config or
+        an image index.
+        """
+        response = self.do_request(
+            f"{self.prefix}://{container.manifest_url()}",
+            "GET",
+            headers={"Accept": oraslib.defaults.default_manifest_media_type},
+        )
+        if response.status_code == 404:
+            return None
+        self._check_200_response(response)
+        manifest = response.json()
+        config = manifest.get("config") or {}
+        empty = config.get("digest") in (
+            oraslib.defaults.blank_hash,
+            EMPTY_CONFIG["digest"],
+        )
+        current = (
+            config == EMPTY_CONFIG and manifest.get("artifactType") == ARTIFACT_TYPE
+        )
+        return manifest if empty and not current else None
+
+    @ensure_container
+    def rewrite_config(self, container):
+        """
+        Give a manifest the empty descriptor and artifactType push() writes, keeping its layers.
+
+        Returns whether the manifest was rewritten. The registry API has no conditional
+        PUT, so the manifest is fetched immediately before it is written back; a push to
+        the same tag in between would still be overwritten.
+        """
+        self._ensure_config_blob(container)
+        manifest = self.get_legacy_config_manifest(container)
+        if manifest is None:
+            return False
+        # Some early manifests have no mediaType; push() always writes one.
+        media_type = (
+            manifest.get("mediaType") or oraslib.defaults.default_manifest_media_type
+        )
+        response = self.do_request(
+            f"{self.prefix}://{container.manifest_url()}",
+            "PUT",
+            headers={"Content-Type": media_type},
+            json={
+                **manifest,
+                "mediaType": media_type,
+                "config": EMPTY_CONFIG,
+                "artifactType": ARTIFACT_TYPE,
+            },
+        )
+        self._check_200_response(response)
+        return True
 
     def _ensure_config_blob(self, container):
         """Upload the empty config blob once per repository."""

@@ -1,6 +1,10 @@
 import multiprocessing as mp
 import time
 
+import requests
+
+from conda_oci_mirror import decorators
+from conda_oci_mirror.logger import logger
 from conda_oci_mirror.oras import get_oras_client, registry_name
 from conda_oci_mirror.package import package_reference, skip_invalid_tag
 
@@ -8,6 +12,8 @@ from conda_oci_mirror.package import package_reference, skip_invalid_tag
 package_counter = mp.Value("i", 0)
 counter_start = mp.Value("d", time.time())
 last_upload_time = mp.Value("d", time.time())
+# Registry reads of migrate-configs, paced separately from the uploads.
+last_read_time = mp.Value("d", time.time())
 
 
 class TaskBase:
@@ -15,18 +21,21 @@ class TaskBase:
     Shared task base for all tasks
     """
 
-    def wait(self, wait_time=0.7):
+    def wait(self, wait_time=0.7, clock=last_upload_time):
         """
-        Wait the appropriate timeout for the last upload time.
+        Wait the appropriate timeout for the last upload time, or for the last
+        event of another shared clock.
         """
-        with last_upload_time.get_lock():
-            lt = last_upload_time.value
+        with clock.get_lock():
+            lt = clock.value
             now = time.time()
             # Slighly slower than the original 0.5 rate limit
             if now - lt < wait_time:
                 # print(f"Rate limit sleep for {(lt + wait_time) - now}")
                 time.sleep((lt + wait_time) - now)
-            last_upload_time.value = now
+            # The time after the sleep: the time before it would let the next
+            # caller through early, up to twice the intended rate.
+            clock.value = time.time()
 
 
 class RepoUploadTask(TaskBase):
@@ -127,6 +136,98 @@ class DownloadTask(TaskBase):
         if not paths:
             raise ValueError(f"No {self.media_type} layer found for {self.uri}")
         return paths
+
+
+def describe(error):
+    """An error message that is never empty, whatever str(error) is."""
+    return f"{type(error).__name__}: {error}"
+
+
+class ConfigRewriteTask(TaskBase):
+    """
+    Bring every manifest of one repository to the empty descriptor push() writes.
+
+    Other manifests are left alone, so a run can be repeated or resumed. Failures
+    are returned in the result: a tag cannot block the tags after it, and a
+    repository cannot discard the others' results.
+    """
+
+    max_consecutive_failures = 5
+
+    def __init__(
+        self,
+        uri,
+        client,
+        wait_time=0.5,
+        dry_run=False,
+        state_file=None,
+        read_wait_time=0,
+    ):
+        self.uri = uri
+        self.client = client
+        self.wait_time = wait_time
+        self.read_wait_time = read_wait_time
+        self.dry_run = dry_run
+        self.state_file = state_file
+
+    @decorators.retry(attempts=3, giveup=decorators.is_permanent)
+    def get_tags(self):
+        self.wait(self.read_wait_time, clock=last_read_time)
+        try:
+            return self.client.get_tags(self.uri, N=100_000_000)
+        except requests.HTTPError as exc:
+            if exc.response is None or exc.response.status_code != 404:
+                raise
+            return []
+
+    @decorators.retry(attempts=3, giveup=decorators.is_permanent)
+    def rewrite(self, tag):
+        uri = f"{self.uri}:{tag}"
+        # Reads and writes are paced separately: a tag that is already current
+        # costs one read and no write, so without their own pace reads would burst.
+        self.wait(self.read_wait_time, clock=last_read_time)
+        if self.client.get_legacy_config_manifest(uri) is None:
+            return False
+        if self.dry_run:
+            return True
+        self.wait(self.wait_time)
+        return self.client.rewrite_config(uri)
+
+    def run(self):
+        result = {"uri": self.uri, "tags": 0, "rewritten": 0, "errors": []}
+        try:
+            tags = self.get_tags()
+        except Exception as exc:  # noqa: BLE001 - reported by the caller
+            tags = []
+            result["errors"].append(describe(exc))
+        failures = 0
+        for tag in tags:
+            result["tags"] += 1
+            # A tag that keeps failing must not hide the tags after it, on any rerun.
+            try:
+                result["rewritten"] += self.rewrite(tag)
+                failures = 0
+            except Exception as exc:  # noqa: BLE001 - reported by the caller
+                result["errors"].append(f"{tag}: {describe(exc)}")
+                failures += 1
+                if failures == self.max_consecutive_failures:
+                    # The registry, not the tags: do not retry through the whole repository.
+                    result["errors"].append(f"stopped after {failures} failed tags")
+                    break
+        for error in result["errors"]:
+            logger.error(f"{self.uri}: {error}")
+        # Every tag now has the descriptor, and the mirror only pushes new ones, so
+        # later runs can skip the repository. Recorded as each task ends, so a run
+        # that is stopped keeps what it finished; one line is one appending write.
+        migrated = not result["errors"] and not (self.dry_run and result["rewritten"])
+        if self.state_file and migrated:
+            with open(self.state_file, "a") as state:
+                state.write(self.uri + "\n")
+        verb = "would rewrite" if self.dry_run else "rewrote"
+        logger.info(
+            f"{self.uri}: {verb} {result['rewritten']} of {result['tags']} manifests"
+        )
+        return result
 
 
 class TaskRunner:
