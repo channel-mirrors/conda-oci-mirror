@@ -43,6 +43,7 @@ class Mirror:
         shard_workers=2,
         repush_shards=False,
         use_cache=True,
+        full_scan=False,
     ):
         self.channel = channel
         self.subdirs = subdirs or defaults.DEFAULT_SUBDIRS
@@ -73,6 +74,7 @@ class Mirror:
         self.workers = workers
         self.shard_workers = shard_workers
         self.repush_shards = repush_shards
+        self.full_scan = full_scan
 
         # Set the timeout
         self.timeout = timeout / 1000.0
@@ -122,7 +124,10 @@ class Mirror:
             # This includes packages and packages.conda. If include yanked is true,
             # this means we use repodata_from_packages.json that includes removed.
             for package, info in repo.find_packages(
-                self.packages, self.skip_packages, include_yanked=include_yanked
+                self.packages,
+                self.skip_packages,
+                include_yanked=include_yanked,
+                full_scan=self.full_scan,
             ):
                 # Add the new tasks to be run by the runner
                 # This will get mapped into a Package instance to interact with
